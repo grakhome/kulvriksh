@@ -23,27 +23,49 @@ class TreePrintService {
         }
         final sortedLevels = generations.keys.toList()..sort();
 
-        // Auto-select Landscape A3/A4 depending on tree width
-        int maxCols = 1;
-        for (final level in sortedLevels) {
-          if (generations[level]!.length > maxCols) {
-            maxCols = generations[level]!.length;
+        final orderedRows = _buildFamilyUnitRows(
+          allPeople: people,
+          relationships: relationships,
+          sortedLevels: sortedLevels,
+          generations: generations,
+        );
+
+        final Map<String, String> spouseOf = {};
+        for (final r in relationships) {
+          if (r.relationType == 'spouse') {
+            spouseOf[r.personAId] = r.personBId;
+            spouseOf[r.personBId] = r.personAId;
           }
         }
 
-        final pageFormat = maxCols > 5
+        const double cardW = 110;
+        const double cardH = 54;
+        const double coupleGap = 10;
+        const double familyUnitGap = 30;
+        const double vGap = 46;
+
+        double maxRowW = 1;
+        final List<double> unscaledRowWidths = [];
+        for (final rowPeople in orderedRows) {
+          double w = 0;
+          for (int i = 0; i < rowPeople.length; i++) {
+            w += cardW;
+            if (i < rowPeople.length - 1) {
+              final isCouple = spouseOf[rowPeople[i].id] == rowPeople[i + 1].id;
+              w += isCouple ? coupleGap : familyUnitGap;
+            }
+          }
+          unscaledRowWidths.add(w);
+          maxRowW = math.max(maxRowW, w);
+        }
+
+        final pageFormat = maxRowW > 750
             ? PdfPageFormat.a3.landscape
             : PdfPageFormat.a4.landscape;
 
-        const double cardW = 112;
-        const double cardH = 54;
-        const double hGap = 22;
-        const double vGap = 44;
-
-        final double treeWidth =
-            maxCols * cardW + math.max(0, maxCols - 1) * hGap;
-        final double treeHeight = sortedLevels.length * cardH +
-            math.max(0, sortedLevels.length - 1) * vGap;
+        final double treeWidth = maxRowW;
+        final double treeHeight = orderedRows.length * cardH +
+            math.max(0, orderedRows.length - 1) * vGap;
 
         final double availW = pageFormat.availableWidth - 40;
         final double availH = pageFormat.availableHeight - 75;
@@ -58,29 +80,28 @@ class TreePrintService {
         final double scaledW = treeWidth * scale;
         final double scaledH = treeHeight * scale;
 
-        // Calculate card bounding boxes in PDF canvas coordinates (origin bottom-left)
         final Map<String, Rect> cardRects = {};
-        for (int rowIdx = 0; rowIdx < sortedLevels.length; rowIdx++) {
-          final level = sortedLevels[rowIdx];
-          final rowPeople = generations[level]!;
-          final double rowW = (rowPeople.length * cardW +
-                  (rowPeople.length - 1) * hGap) *
-              scale;
-          final double startX = (scaledW - rowW) / 2;
-          // In PdfGraphics, y=0 is at the bottom, so row 0 starts near scaledH
-          final double topY =
-              scaledH - (rowIdx * (cardH + vGap) * scale);
+        for (int rowIdx = 0; rowIdx < orderedRows.length; rowIdx++) {
+          final rowPeople = orderedRows[rowIdx];
+          final double rowW = unscaledRowWidths[rowIdx] * scale;
+          double cursorX = (scaledW - rowW) / 2;
+          final double topY = scaledH - (rowIdx * (cardH + vGap) * scale);
           final double bottomY = topY - (cardH * scale);
 
           for (int colIdx = 0; colIdx < rowPeople.length; colIdx++) {
             final person = rowPeople[colIdx];
-            final double leftX = startX + colIdx * (cardW + hGap) * scale;
             cardRects[person.id] = Rect.fromLTRB(
-              leftX,
+              cursorX,
               bottomY,
-              leftX + (cardW * scale),
+              cursorX + (cardW * scale),
               topY,
             );
+            cursorX += cardW * scale;
+            if (colIdx < rowPeople.length - 1) {
+              final isCouple =
+                  spouseOf[person.id] == rowPeople[colIdx + 1].id;
+              cursorX += (isCouple ? coupleGap : familyUnitGap) * scale;
+            }
           }
         }
 
@@ -120,7 +141,6 @@ class TreePrintService {
                         height: scaledH,
                         child: pw.Stack(
                           children: [
-                            // 1. Vector Connector Lines + Downward Arrowheads
                             pw.CustomPaint(
                               size: PdfPoint(scaledW, scaledH),
                               painter: (PdfGraphics canvas, PdfPoint size) {
@@ -132,8 +152,6 @@ class TreePrintService {
                                 );
                               },
                             ),
-
-                            // 2. Member Cards positioned to match cardRects
                             ...people.map((person) {
                               final rect = cardRects[person.id];
                               if (rect == null) return pw.SizedBox();
@@ -152,8 +170,8 @@ class TreePrintService {
                                   padding: pw.EdgeInsets.all(4 * scale),
                                   decoration: pw.BoxDecoration(
                                     color: PdfColors.white,
-                                    borderRadius: pw.BorderRadius.circular(
-                                        8 * scale),
+                                    borderRadius:
+                                        pw.BorderRadius.circular(8 * scale),
                                     border: pw.Border.all(
                                       color: borderColor,
                                       width: 1.2,
@@ -168,8 +186,7 @@ class TreePrintService {
                                         maxLines: 1,
                                         textAlign: pw.TextAlign.center,
                                         style: pw.TextStyle(
-                                          fontSize:
-                                              math.max(6.5, 9.5 * scale),
+                                          fontSize: math.max(6.5, 9.5 * scale),
                                           fontWeight: pw.FontWeight.bold,
                                           color: PdfColors.grey900,
                                         ),
@@ -207,6 +224,99 @@ class TreePrintService {
     );
   }
 
+  static List<List<Person>> _buildFamilyUnitRows({
+    required List<Person> allPeople,
+    required List<TreeRelationship> relationships,
+    required List<int> sortedLevels,
+    required Map<int, List<Person>> generations,
+  }) {
+    final Map<String, Person> byId = {for (final p in allPeople) p.id: p};
+    final Map<String, String> spouseOf = {};
+    final Map<String, List<String>> parentsOf = {};
+
+    for (final r in relationships) {
+      if (r.relationType == 'spouse') {
+        spouseOf[r.personAId] = r.personBId;
+        spouseOf[r.personBId] = r.personAId;
+      } else {
+        parentsOf.putIfAbsent(r.personBId, () => []).add(r.personAId);
+      }
+    }
+
+    final Map<String, double> parentOrderScore = {};
+    final List<List<Person>> orderedRows = [];
+
+    for (int rowIdx = 0; rowIdx < sortedLevels.length; rowIdx++) {
+      final level = sortedLevels[rowIdx];
+      final rowPeople = List<Person>.from(generations[level]!);
+
+      rowPeople.sort((a, b) {
+        double scoreA = _anchorScore(a, spouseOf, parentsOf, parentOrderScore);
+        double scoreB = _anchorScore(b, spouseOf, parentsOf, parentOrderScore);
+        return scoreA.compareTo(scoreB);
+      });
+
+      final Set<String> placed = {};
+      final List<Person> orderedRow = [];
+
+      for (final person in rowPeople) {
+        if (placed.contains(person.id)) continue;
+
+        final partnerId = spouseOf[person.id];
+        final partner = partnerId != null ? byId[partnerId] : null;
+
+        if (partner != null &&
+            !placed.contains(partner.id) &&
+            partner.generationLevel == level) {
+          final isPersonFemale = person.gender.toLowerCase() == 'female';
+          final leftPartner = isPersonFemale ? partner : person;
+          final rightPartner = isPersonFemale ? person : partner;
+
+          orderedRow.add(leftPartner);
+          orderedRow.add(rightPartner);
+          placed.add(leftPartner.id);
+          placed.add(rightPartner.id);
+        } else {
+          orderedRow.add(person);
+          placed.add(person.id);
+        }
+      }
+
+      for (int i = 0; i < orderedRow.length; i++) {
+        parentOrderScore[orderedRow[i].id] = i.toDouble();
+      }
+      orderedRows.add(orderedRow);
+    }
+
+    return orderedRows;
+  }
+
+  static double _anchorScore(
+    Person p,
+    Map<String, String> spouseOf,
+    Map<String, List<String>> parentsOf,
+    Map<String, double> parentOrderScore,
+  ) {
+    List<String> pIds = parentsOf[p.id] ?? [];
+    if (pIds.isEmpty) {
+      final partnerId = spouseOf[p.id];
+      if (partnerId != null) {
+        pIds = parentsOf[partnerId] ?? [];
+      }
+    }
+    if (pIds.isEmpty) return 9999.0;
+
+    double sum = 0;
+    int count = 0;
+    for (final pid in pIds) {
+      if (parentOrderScore.containsKey(pid)) {
+        sum += parentOrderScore[pid]!;
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : 9999.0;
+  }
+
   static void _paintPdfConnectors({
     required PdfGraphics canvas,
     required Map<String, Rect> cardRects,
@@ -219,7 +329,6 @@ class TreePrintService {
     final Map<String, String> spouseOf = {};
     final Set<String> drawnSpouses = {};
 
-    // 1. Draw spouse horizontal lines + midpoint dot
     for (final rel in relationships) {
       if (rel.relationType == 'spouse') {
         spouseOf[rel.personAId] = rel.personBId;
@@ -251,7 +360,6 @@ class TreePrintService {
       }
     }
 
-    // 2. Group parents for each child
     final Map<String, Set<String>> parentsOfChild = {};
     for (final rel in relationships) {
       if (rel.relationType != 'spouse') {
@@ -259,7 +367,6 @@ class TreePrintService {
       }
     }
 
-    // 3. Draw parent-to-child elbow lines WITH filled arrowheads at child's top edge
     parentsOfChild.forEach((childId, parentIds) {
       final childRect = cardRects[childId];
       if (childRect == null || parentIds.isEmpty) return;
@@ -291,12 +398,10 @@ class TreePrintService {
         }
       }
 
-      // Tip of the arrow lands squarely on the top edge of the child's card
       final tip = Offset(childRect.center.dx, childRect.top);
       final midY = (startPt.dy + tip.dy) / 2;
       final arrowSize = math.max(4.5, 6.5 * scale);
 
-      // Draw orthogonal tree connector from parent bottom -> midY -> above tip
       canvas
         ..setStrokeColor(lineColor)
         ..setLineWidth(1.4 * scale)
@@ -306,7 +411,6 @@ class TreePrintService {
         ..lineTo(tip.dx, tip.dy + arrowSize)
         ..strokePath();
 
-      // Draw solid downward-pointing triangle arrowhead at (tip.dx, tip.dy)
       canvas
         ..setFillColor(lineColor)
         ..moveTo(tip.dx, tip.dy)
