@@ -107,6 +107,249 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     }
   }
 
+  /// Inserts a relationship only if that exact link does not already exist
+  Future<void> _insertRelationshipIfMissing({
+    required String treeId,
+    required String personAId,
+    required String personBId,
+    required String relationType,
+  }) async {
+    if (personAId == personBId) return;
+
+    final alreadyExists = _relationships.any((r) {
+      if (relationType == 'spouse') {
+        return r.relationType == 'spouse' &&
+            ((r.personAId == personAId && r.personBId == personBId) ||
+                (r.personAId == personBId && r.personBId == personAId));
+      }
+      return r.relationType != 'spouse' &&
+          r.personAId == personAId &&
+          r.personBId == personBId;
+    });
+
+    if (alreadyExists) return;
+
+    await supabase.from('relationships').insert({
+      'tree_id': treeId,
+      'person_a_id': personAId,
+      'person_b_id': personBId,
+      'relation_type': relationType,
+    });
+
+    _relationships.add(TreeRelationship(
+      id: '${personAId}_${personBId}_$relationType',
+      treeId: treeId,
+      personAId: personAId,
+      personBId: personBId,
+      relationType: relationType,
+    ));
+  }
+
+  /// Links a person (new or existing) into the nuclear family of [relative]
+  Future<void> _connectMemberToRelative({
+    required String treeId,
+    required String targetPersonId,
+    required Person relative,
+    required String relationType,
+  }) async {
+    if (relationType == 'parent') {
+      await _insertRelationshipIfMissing(
+        treeId: treeId,
+        personAId: targetPersonId,
+        personBId: relative.id,
+        relationType: 'parent_child',
+      );
+
+      final existingParentIds = _relationships
+          .where((r) =>
+              r.relationType != 'spouse' &&
+              r.personBId == relative.id &&
+              r.personAId != targetPersonId)
+          .map((r) => r.personAId)
+          .toSet();
+
+      for (final otherParentId in existingParentIds) {
+        await _insertRelationshipIfMissing(
+          treeId: treeId,
+          personAId: otherParentId,
+          personBId: targetPersonId,
+          relationType: 'spouse',
+        );
+
+        final allSiblings = _relationships
+            .where((r) =>
+                r.relationType != 'spouse' && r.personAId == otherParentId)
+            .map((r) => r.personBId)
+            .toSet();
+
+        for (final sibId in allSiblings) {
+          await _insertRelationshipIfMissing(
+            treeId: treeId,
+            personAId: targetPersonId,
+            personBId: sibId,
+            relationType: 'parent_child',
+          );
+        }
+      }
+    } else if (relationType == 'spouse') {
+      await _insertRelationshipIfMissing(
+        treeId: treeId,
+        personAId: relative.id,
+        personBId: targetPersonId,
+        relationType: 'spouse',
+      );
+
+      final existingChildren = _relationships
+          .where(
+              (r) => r.relationType != 'spouse' && r.personAId == relative.id)
+          .map((r) => r.personBId)
+          .toSet();
+
+      for (final childId in existingChildren) {
+        await _insertRelationshipIfMissing(
+          treeId: treeId,
+          personAId: targetPersonId,
+          personBId: childId,
+          relationType: 'parent_child',
+        );
+      }
+    } else if (relationType == 'child') {
+      await _insertRelationshipIfMissing(
+        treeId: treeId,
+        personAId: relative.id,
+        personBId: targetPersonId,
+        relationType: 'parent_child',
+      );
+
+      final spouses = _relationships
+          .where((r) =>
+              r.relationType == 'spouse' &&
+              (r.personAId == relative.id || r.personBId == relative.id))
+          .map((r) => r.personAId == relative.id ? r.personBId : r.personAId)
+          .toSet();
+
+      for (final spouseId in spouses) {
+        await _insertRelationshipIfMissing(
+          treeId: treeId,
+          personAId: spouseId,
+          personBId: targetPersonId,
+          relationType: 'parent_child',
+        );
+      }
+    } else if (relationType == 'sibling') {
+      final existingParents = _relationships
+          .where(
+              (r) => r.relationType != 'spouse' && r.personBId == relative.id)
+          .map((r) => r.personAId)
+          .toSet();
+
+      if (existingParents.isNotEmpty) {
+        for (final parentId in existingParents) {
+          await _insertRelationshipIfMissing(
+            treeId: treeId,
+            personAId: parentId,
+            personBId: targetPersonId,
+            relationType: 'parent_child',
+          );
+        }
+      } else {
+        final autoElder = await supabase
+            .from('people')
+            .insert({
+              'tree_id': treeId,
+              'first_name': 'Elder',
+              'last_name': relative.lastName,
+              'gender': 'male',
+              'generation_level': relative.generationLevel - 1,
+              'created_by': supabase.auth.currentUser!.id,
+            })
+            .select()
+            .single();
+        final sharedParentId = autoElder['id'];
+        await _insertRelationshipIfMissing(
+          treeId: treeId,
+          personAId: sharedParentId,
+          personBId: relative.id,
+          relationType: 'parent_child',
+        );
+        await _insertRelationshipIfMissing(
+          treeId: treeId,
+          personAId: sharedParentId,
+          personBId: targetPersonId,
+          relationType: 'parent_child',
+        );
+      }
+    }
+  }
+
+  /// Auto-repairs and links all existing spouses, co-parents, and siblings in the current tree
+  Future<void> _repairAllNuclearFamilyLinks() async {
+    if (_activeTree == null) return;
+    final treeId = _activeTree!.id;
+    int addedCount = 0;
+
+    final Map<String, Set<String>> parentsOf = {};
+    final Map<String, Set<String>> childrenOf = {};
+    final Map<String, Set<String>> spousesOf = {};
+
+    for (final r in _relationships) {
+      if (r.relationType == 'spouse') {
+        spousesOf.putIfAbsent(r.personAId, () => {}).add(r.personBId);
+        spousesOf.putIfAbsent(r.personBId, () => {}).add(r.personAId);
+      } else {
+        childrenOf.putIfAbsent(r.personAId, () => {}).add(r.personBId);
+        parentsOf.putIfAbsent(r.personBId, () => {}).add(r.personAId);
+      }
+    }
+
+    for (final entry in parentsOf.entries) {
+      final pList = entry.value.toList();
+      if (pList.length == 2) {
+        final before = _relationships.length;
+        await _insertRelationshipIfMissing(
+          treeId: treeId,
+          personAId: pList[0],
+          personBId: pList[1],
+          relationType: 'spouse',
+        );
+        if (_relationships.length > before) {
+          addedCount++;
+          spousesOf.putIfAbsent(pList[0], () => {}).add(pList[1]);
+          spousesOf.putIfAbsent(pList[1], () => {}).add(pList[0]);
+        }
+      }
+    }
+
+    for (final entry in spousesOf.entries) {
+      final personA = entry.key;
+      for (final personB in entry.value) {
+        for (final childId in childrenOf[personA] ?? <String>{}) {
+          final before = _relationships.length;
+          await _insertRelationshipIfMissing(
+            treeId: treeId,
+            personAId: personB,
+            personBId: childId,
+            relationType: 'parent_child',
+          );
+          if (_relationships.length > before) addedCount++;
+        }
+      }
+    }
+
+    await _loadTreeData(treeId);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            addedCount > 0
+                ? 'Connected $addedCount missing parent/spouse/sibling links!'
+                : 'All family branches and siblings are already synced.',
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _showAccountSheet() async {
     final email = supabase.auth.currentUser?.email ?? 'Signed in user';
     await showCupertinoModalPopup(
@@ -480,6 +723,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
             ? (relative.gender == 'male' ? 'female' : 'male')
             : 'male');
     String? photoUrl = existingPerson?.photoUrl;
+    String? selectedExistingPersonId; // Null = Create New Person
     bool uploadingPhoto = false;
     bool saving = false;
 
@@ -488,6 +732,12 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
       if (relationType == 'parent') gen -= 1;
       if (relationType == 'child') gen += 1;
     }
+
+    // Candidates on the tree who can be linked directly via dropdown
+    final List<Person> linkableCandidates =
+        (existingPerson == null && relative != null && relationType != null)
+            ? _people.where((p) => p.id != relative.id).toList()
+            : <Person>[];
 
     String relationHeading() {
       if (customTitle != null) return customTitle;
@@ -538,144 +788,185 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                       fontSize: 19, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 14),
-                CupertinoSlidingSegmentedControl<String>(
-                  groupValue: gender,
-                  children: const {
-                    'male': Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Text('Male (पुरुष)',
-                          style: TextStyle(fontWeight: FontWeight.w600)),
+
+                // Optional Dropdown to select an already-existing person on the tree
+                if (linkableCandidates.isNotEmpty) ...[
+                  DropdownButtonFormField<String?>(
+                    value: selectedExistingPersonId,
+                    decoration: const InputDecoration(
+                      labelText: 'Select Existing Person or Create New',
+                      prefixIcon: Icon(CupertinoIcons.person_2,
+                          color: Color(0xFF0F766E)),
+                      border: OutlineInputBorder(),
+                      isDense: true,
                     ),
-                    'female': Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Text('Female (महिला)',
-                          style: TextStyle(fontWeight: FontWeight.w600)),
-                    ),
-                  },
-                  onValueChanged: (val) {
-                    if (val != null) setModalState(() => gender = val);
-                  },
-                ),
-                const SizedBox(height: 14),
-                Center(
-                  child: GestureDetector(
-                    onTap: uploadingPhoto
-                        ? null
-                        : () async {
-                            setModalState(() => uploadingPhoto = true);
-                            final url = await PhotoService.pickAndUploadPortrait(
-                                _activeTree!.id);
-                            setModalState(() {
-                              if (url != null) photoUrl = url;
-                              uploadingPhoto = false;
-                            });
-                          },
-                    child: Stack(
-                      alignment: Alignment.bottomRight,
-                      children: [
-                        CircleAvatar(
-                          radius: 36,
-                          backgroundColor:
-                              const Color(0xFF0F766E).withValues(alpha: 0.12),
-                          backgroundImage: photoUrl != null
-                              ? NetworkImage(photoUrl!)
-                              : null,
-                          child: uploadingPhoto
-                              ? const CupertinoActivityIndicator()
-                              : photoUrl == null
-                                  ? const Icon(CupertinoIcons.camera_fill,
-                                      size: 24, color: Color(0xFF0F766E))
-                                  : null,
-                        ),
-                        Container(
-                          padding: const EdgeInsets.all(5),
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF0F766E),
-                            shape: BoxShape.circle,
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('+ Create a New Person',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                      ...linkableCandidates.map((p) => DropdownMenuItem<String?>(
+                            value: p.id,
+                            child: Text(
+                              'Link existing: ${p.fullName} (${p.gender == 'female' ? 'F' : 'M'})',
+                            ),
+                          )),
+                    ],
+                    onChanged: (val) {
+                      setModalState(() {
+                        selectedExistingPersonId = val;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                ],
+
+                if (selectedExistingPersonId == null) ...[
+                  CupertinoSlidingSegmentedControl<String>(
+                    groupValue: gender,
+                    children: const {
+                      'male': Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text('Male (पुरुष)',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                      'female': Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text('Female (महिला)',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                    },
+                    onValueChanged: (val) {
+                      if (val != null) setModalState(() => gender = val);
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Center(
+                    child: GestureDetector(
+                      onTap: uploadingPhoto
+                          ? null
+                          : () async {
+                              setModalState(() => uploadingPhoto = true);
+                              final url =
+                                  await PhotoService.pickAndUploadPortrait(
+                                      _activeTree!.id);
+                              setModalState(() {
+                                if (url != null) photoUrl = url;
+                                uploadingPhoto = false;
+                              });
+                            },
+                      child: Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          CircleAvatar(
+                            radius: 36,
+                            backgroundColor:
+                                const Color(0xFF0F766E).withValues(alpha: 0.12),
+                            backgroundImage: photoUrl != null
+                                ? NetworkImage(photoUrl!)
+                                : null,
+                            child: uploadingPhoto
+                                ? const CupertinoActivityIndicator()
+                                : photoUrl == null
+                                    ? const Icon(CupertinoIcons.camera_fill,
+                                        size: 24, color: Color(0xFF0F766E))
+                                    : null,
                           ),
-                          child: const Icon(CupertinoIcons.pencil,
-                              size: 12, color: Colors.white),
-                        ),
-                      ],
+                          Container(
+                            padding: const EdgeInsets.all(5),
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF0F766E),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(CupertinoIcons.pencil,
+                                size: 12, color: Colors.white),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: firstCtrl,
-                        autofocus: true,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                          labelText: 'First Name',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: firstCtrl,
+                          autofocus: true,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: const InputDecoration(
+                            labelText: 'First Name',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: lastCtrl,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                          labelText: 'Surname',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: placeCtrl,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                          labelText: 'Village / City (Pind)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    if (gender == 'female') ...[
                       const SizedBox(width: 10),
                       Expanded(
                         child: TextField(
-                          controller: maidenCtrl,
+                          controller: lastCtrl,
                           textCapitalization: TextCapitalization.words,
                           decoration: const InputDecoration(
-                            labelText: 'Maiden Surname',
+                            labelText: 'Surname',
                             border: OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
                       ),
                     ],
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: bioCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Notes / Occupation (optional)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: placeCtrl,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: const InputDecoration(
+                            labelText: 'Village / City (Pind)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      if (gender == 'female') ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: maidenCtrl,
+                            textCapitalization: TextCapitalization.words,
+                            decoration: const InputDecoration(
+                              labelText: 'Maiden Surname',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: bioCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Notes / Occupation (optional)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 CupertinoButton.filled(
                   onPressed: saving
                       ? null
                       : () async {
-                          if (firstCtrl.text.trim().isEmpty) return;
+                          if (selectedExistingPersonId == null &&
+                              firstCtrl.text.trim().isEmpty) {
+                            return;
+                          }
                           setModalState(() => saving = true);
                           try {
+                            final treeId = _activeTree!.id;
                             if (existingPerson != null) {
                               await supabase.from('people').update({
                                 'first_name': firstCtrl.text.trim(),
@@ -686,11 +977,21 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                                 'photo_url': photoUrl,
                                 'gender': gender,
                               }).eq('id', existingPerson.id);
+                            } else if (selectedExistingPersonId != null &&
+                                relative != null &&
+                                relationType != null) {
+                              // Link the chosen existing person from dropdown & sync nuclear links
+                              await _connectMemberToRelative(
+                                treeId: treeId,
+                                targetPersonId: selectedExistingPersonId!,
+                                relative: relative,
+                                relationType: relationType,
+                              );
                             } else {
                               final newPerson = await supabase
                                   .from('people')
                                   .insert({
-                                    'tree_id': _activeTree!.id,
+                                    'tree_id': treeId,
                                     'first_name': firstCtrl.text.trim(),
                                     'last_name': lastCtrl.text.trim(),
                                     'maiden_name': maidenCtrl.text.trim(),
@@ -706,68 +1007,17 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                                   .single();
 
                               if (relative != null && relationType != null) {
-                                if (relationType == 'sibling') {
-                                  final existingParents = _relationships
-                                      .where((r) =>
-                                          r.relationType != 'spouse' &&
-                                          r.personBId == relative.id)
-                                      .toList();
-
-                                  String sharedParentId;
-                                  if (existingParents.isNotEmpty) {
-                                    sharedParentId =
-                                        existingParents.first.personAId;
-                                  } else {
-                                    final autoGrandparent = await supabase
-                                        .from('people')
-                                        .insert({
-                                          'tree_id': _activeTree!.id,
-                                          'first_name': 'Elder',
-                                          'last_name': relative.lastName,
-                                          'gender': 'male',
-                                          'generation_level':
-                                              relative.generationLevel - 1,
-                                          'created_by':
-                                              supabase.auth.currentUser!.id,
-                                        })
-                                        .select()
-                                        .single();
-                                    sharedParentId = autoGrandparent['id'];
-                                    await supabase
-                                        .from('relationships')
-                                        .insert({
-                                      'tree_id': _activeTree!.id,
-                                      'person_a_id': sharedParentId,
-                                      'person_b_id': relative.id,
-                                      'relation_type': 'parent_child',
-                                    });
-                                  }
-
-                                  await supabase.from('relationships').insert({
-                                    'tree_id': _activeTree!.id,
-                                    'person_a_id': sharedParentId,
-                                    'person_b_id': newPerson['id'],
-                                    'relation_type': 'parent_child',
-                                  });
-                                } else {
-                                  await supabase.from('relationships').insert({
-                                    'tree_id': _activeTree!.id,
-                                    'person_a_id': relationType == 'parent'
-                                        ? newPerson['id']
-                                        : relative.id,
-                                    'person_b_id': relationType == 'parent'
-                                        ? relative.id
-                                        : newPerson['id'],
-                                    'relation_type': relationType == 'spouse'
-                                        ? 'spouse'
-                                        : 'parent_child',
-                                  });
-                                }
+                                await _connectMemberToRelative(
+                                  treeId: treeId,
+                                  targetPersonId: newPerson['id'],
+                                  relative: relative,
+                                  relationType: relationType,
+                                );
                               }
                             }
 
                             if (ctx.mounted) Navigator.pop(ctx);
-                            await _loadTreeData(_activeTree!.id);
+                            await _loadTreeData(treeId);
                           } catch (e) {
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
@@ -785,7 +1035,9 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                       ? const CupertinoActivityIndicator(color: Colors.white)
                       : Text(existingPerson != null
                           ? 'Update Member'
-                          : 'Save to Parivaar'),
+                          : selectedExistingPersonId != null
+                              ? 'Link Selected Person'
+                              : 'Save to Parivaar'),
                 ),
               ],
             ),
@@ -878,6 +1130,12 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                 ),
               ),
         actions: [
+          if (_activeTree != null)
+            IconButton(
+              icon: const Icon(CupertinoIcons.link),
+              tooltip: 'Auto-Link Spouses, Parents & Siblings',
+              onPressed: _repairAllNuclearFamilyLinks,
+            ),
           if (_activeTree != null)
             IconButton(
               icon: Icon(
