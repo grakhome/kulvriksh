@@ -5,9 +5,9 @@ plugins {
 }
 
 android {
-    namespace = "com.balinder.kulvriksh.kulvriksh"
+    namespace = "com.example.kulvriksh"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = "27.0.12077973"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
