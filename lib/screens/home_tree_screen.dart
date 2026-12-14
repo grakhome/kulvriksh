@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../main.dart';
 import '../models/tree_models.dart';
+import '../services/indian_relation_service.dart';
 import '../services/photo_service.dart';
 import '../services/print_service.dart';
 import '../widgets/tree_canvas_painter.dart';
@@ -20,7 +21,9 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
   List<Person> _people = [];
   List<TreeRelationship> _relationships = [];
   List<dynamic> _pendingRequests = [];
+  Person? _selectedPerson;
   bool _loading = true;
+  bool _showRelations = true;
 
   @override
   void initState() {
@@ -76,11 +79,24 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
           .eq('tree_id', treeId)
           .eq('status', 'pending');
 
+      final loadedPeople =
+          (pRes as List).map((e) => Person.fromJson(e)).toList();
+
       setState(() {
-        _people = (pRes as List).map((e) => Person.fromJson(e)).toList();
+        _people = loadedPeople;
         _relationships =
             (rRes as List).map((e) => TreeRelationship.fromJson(e)).toList();
         _pendingRequests = reqRes as List;
+
+        if (loadedPeople.isEmpty) {
+          _selectedPerson = null;
+        } else if (_selectedPerson != null &&
+            loadedPeople.any((p) => p.id == _selectedPerson!.id)) {
+          _selectedPerson =
+              loadedPeople.firstWhere((p) => p.id == _selectedPerson!.id);
+        } else {
+          _selectedPerson = loadedPeople.first;
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -249,7 +265,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                 if (matchingTrees.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   ...matchingTrees.map((t) => Card(
-                        color: const Color(0xFF007AFF).withValues(alpha: 0.08),
+                        color: const Color(0xFF0F766E).withValues(alpha: 0.08),
                         child: ListTile(
                           title: Text(t['name'] ?? 'Family Tree',
                               style:
@@ -442,19 +458,30 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     Person? existingPerson,
     Person? relative,
     String? relationType,
+    String? presetGender,
+    String? customTitle,
   }) async {
     if (_activeTree == null) return;
     final firstCtrl =
         TextEditingController(text: existingPerson?.firstName ?? '');
     final lastCtrl = TextEditingController(
-        text: existingPerson?.lastName ?? relative?.lastName ?? '');
+        text: existingPerson?.lastName ??
+            relative?.lastName ??
+            _activeTree!.primarySurname);
     final maidenCtrl =
         TextEditingController(text: existingPerson?.maidenName ?? '');
     final placeCtrl =
         TextEditingController(text: existingPerson?.birthPlace ?? '');
     final bioCtrl = TextEditingController(text: existingPerson?.bio ?? '');
+
+    String gender = existingPerson?.gender ??
+        presetGender ??
+        (relationType == 'spouse' && relative != null
+            ? (relative.gender == 'male' ? 'female' : 'male')
+            : 'male');
     String? photoUrl = existingPerson?.photoUrl;
     bool uploadingPhoto = false;
+    bool saving = false;
 
     int gen = existingPerson?.generationLevel ?? relative?.generationLevel ?? 0;
     if (existingPerson == null) {
@@ -462,11 +489,35 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
       if (relationType == 'child') gen += 1;
     }
 
+    String relationHeading() {
+      if (customTitle != null) return customTitle;
+      if (existingPerson != null) return 'Edit ${existingPerson.fullName}';
+      if (relative == null) return 'Add Family Member';
+      if (relationType == 'parent') {
+        return gender == 'male'
+            ? 'Add Papa (Father) of ${relative.firstName}'
+            : 'Add Maa (Mother) of ${relative.firstName}';
+      }
+      if (relationType == 'spouse') {
+        return gender == 'male'
+            ? 'Add Pati (Husband) of ${relative.firstName}'
+            : 'Add Patni (Wife) of ${relative.firstName}';
+      }
+      if (relationType == 'sibling') {
+        return gender == 'male'
+            ? 'Add Brother of ${relative.firstName}'
+            : 'Add Sister of ${relative.firstName}';
+      }
+      return gender == 'male'
+          ? 'Add Beta (Son) of ${relative.firstName}'
+          : 'Add Beti (Daughter) of ${relative.firstName}';
+    }
+
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => Padding(
@@ -482,13 +533,28 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  existingPerson != null
-                      ? 'Edit ${existingPerson.fullName}'
-                      : relative == null
-                          ? 'Add Family Member'
-                          : 'Add ${relationType?.toUpperCase()} of ${relative.firstName}',
+                  relationHeading(),
                   style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.w700),
+                      fontSize: 19, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 14),
+                CupertinoSlidingSegmentedControl<String>(
+                  groupValue: gender,
+                  children: const {
+                    'male': Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text('Male (पुरुष)',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                    'female': Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text('Female (महिला)',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  },
+                  onValueChanged: (val) {
+                    if (val != null) setModalState(() => gender = val);
+                  },
                 ),
                 const SizedBox(height: 14),
                 Center(
@@ -508,9 +574,9 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                       alignment: Alignment.bottomRight,
                       children: [
                         CircleAvatar(
-                          radius: 40,
+                          radius: 36,
                           backgroundColor:
-                              const Color(0xFF007AFF).withValues(alpha: 0.12),
+                              const Color(0xFF0F766E).withValues(alpha: 0.12),
                           backgroundImage: photoUrl != null
                               ? NetworkImage(photoUrl!)
                               : null,
@@ -518,17 +584,17 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                               ? const CupertinoActivityIndicator()
                               : photoUrl == null
                                   ? const Icon(CupertinoIcons.camera_fill,
-                                      size: 28, color: Color(0xFF007AFF))
+                                      size: 24, color: Color(0xFF0F766E))
                                   : null,
                         ),
                         Container(
                           padding: const EdgeInsets.all(5),
                           decoration: const BoxDecoration(
-                            color: Color(0xFF007AFF),
+                            color: Color(0xFF0F766E),
                             shape: BoxShape.circle,
                           ),
                           child: const Icon(CupertinoIcons.pencil,
-                              size: 13, color: Colors.white),
+                              size: 12, color: Colors.white),
                         ),
                       ],
                     ),
@@ -540,9 +606,12 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                     Expanded(
                       child: TextField(
                         controller: firstCtrl,
+                        autofocus: true,
+                        textCapitalization: TextCapitalization.words,
                         decoration: const InputDecoration(
                           labelText: 'First Name',
                           border: OutlineInputBorder(),
+                          isDense: true,
                         ),
                       ),
                     ),
@@ -550,98 +619,173 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                     Expanded(
                       child: TextField(
                         controller: lastCtrl,
+                        textCapitalization: TextCapitalization.words,
                         decoration: const InputDecoration(
-                          labelText: 'Last Name',
+                          labelText: 'Surname',
                           border: OutlineInputBorder(),
+                          isDense: true,
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: maidenCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Maiden / Birth Surname (optional)',
-                    border: OutlineInputBorder(),
-                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: placeCtrl,
+                        textCapitalization: TextCapitalization.words,
+                        decoration: const InputDecoration(
+                          labelText: 'Village / City (Pind)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    if (gender == 'female') ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: maidenCtrl,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: const InputDecoration(
+                            labelText: 'Maiden Surname',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: placeCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Birthplace / Village / City (optional)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextField(
                   controller: bioCtrl,
-                  maxLines: 2,
                   decoration: const InputDecoration(
-                    labelText: 'Short Bio / Notes (optional)',
+                    labelText: 'Notes / Occupation (optional)',
                     border: OutlineInputBorder(),
+                    isDense: true,
                   ),
                 ),
                 const SizedBox(height: 16),
                 CupertinoButton.filled(
-                  onPressed: () async {
-                    if (firstCtrl.text.trim().isEmpty) return;
-                    try {
-                      if (existingPerson != null) {
-                        await supabase.from('people').update({
-                          'first_name': firstCtrl.text.trim(),
-                          'last_name': lastCtrl.text.trim(),
-                          'maiden_name': maidenCtrl.text.trim(),
-                          'birth_place': placeCtrl.text.trim(),
-                          'bio': bioCtrl.text.trim(),
-                          'photo_url': photoUrl,
-                        }).eq('id', existingPerson.id);
-                      } else {
-                        final newPerson = await supabase
-                            .from('people')
-                            .insert({
-                              'tree_id': _activeTree!.id,
-                              'first_name': firstCtrl.text.trim(),
-                              'last_name': lastCtrl.text.trim(),
-                              'maiden_name': maidenCtrl.text.trim(),
-                              'birth_place': placeCtrl.text.trim(),
-                              'bio': bioCtrl.text.trim(),
-                              'photo_url': photoUrl,
-                              'generation_level': gen,
-                              'created_by': supabase.auth.currentUser!.id,
-                            })
-                            .select()
-                            .single();
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (firstCtrl.text.trim().isEmpty) return;
+                          setModalState(() => saving = true);
+                          try {
+                            if (existingPerson != null) {
+                              await supabase.from('people').update({
+                                'first_name': firstCtrl.text.trim(),
+                                'last_name': lastCtrl.text.trim(),
+                                'maiden_name': maidenCtrl.text.trim(),
+                                'birth_place': placeCtrl.text.trim(),
+                                'bio': bioCtrl.text.trim(),
+                                'photo_url': photoUrl,
+                                'gender': gender,
+                              }).eq('id', existingPerson.id);
+                            } else {
+                              final newPerson = await supabase
+                                  .from('people')
+                                  .insert({
+                                    'tree_id': _activeTree!.id,
+                                    'first_name': firstCtrl.text.trim(),
+                                    'last_name': lastCtrl.text.trim(),
+                                    'maiden_name': maidenCtrl.text.trim(),
+                                    'birth_place': placeCtrl.text.trim(),
+                                    'bio': bioCtrl.text.trim(),
+                                    'photo_url': photoUrl,
+                                    'gender': gender,
+                                    'generation_level': gen,
+                                    'created_by':
+                                        supabase.auth.currentUser!.id,
+                                  })
+                                  .select()
+                                  .single();
 
-                        if (relative != null && relationType != null) {
-                          await supabase.from('relationships').insert({
-                            'tree_id': _activeTree!.id,
-                            'person_a_id': relationType == 'parent'
-                                ? newPerson['id']
-                                : relative.id,
-                            'person_b_id': relationType == 'parent'
-                                ? relative.id
-                                : newPerson['id'],
-                            'relation_type': relationType == 'spouse'
-                                ? 'spouse'
-                                : 'parent_child',
-                          });
-                        }
-                      }
+                              if (relative != null && relationType != null) {
+                                if (relationType == 'sibling') {
+                                  final existingParents = _relationships
+                                      .where((r) =>
+                                          r.relationType != 'spouse' &&
+                                          r.personBId == relative.id)
+                                      .toList();
 
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      await _loadTreeData(_activeTree!.id);
-                    } catch (e) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Error saving member: $e')),
-                        );
-                      }
-                    }
-                  },
-                  child: Text(
-                      existingPerson != null ? 'Update Member' : 'Save Member'),
+                                  String sharedParentId;
+                                  if (existingParents.isNotEmpty) {
+                                    sharedParentId =
+                                        existingParents.first.personAId;
+                                  } else {
+                                    final autoGrandparent = await supabase
+                                        .from('people')
+                                        .insert({
+                                          'tree_id': _activeTree!.id,
+                                          'first_name': 'Elder',
+                                          'last_name': relative.lastName,
+                                          'gender': 'male',
+                                          'generation_level':
+                                              relative.generationLevel - 1,
+                                          'created_by':
+                                              supabase.auth.currentUser!.id,
+                                        })
+                                        .select()
+                                        .single();
+                                    sharedParentId = autoGrandparent['id'];
+                                    await supabase
+                                        .from('relationships')
+                                        .insert({
+                                      'tree_id': _activeTree!.id,
+                                      'person_a_id': sharedParentId,
+                                      'person_b_id': relative.id,
+                                      'relation_type': 'parent_child',
+                                    });
+                                  }
+
+                                  await supabase.from('relationships').insert({
+                                    'tree_id': _activeTree!.id,
+                                    'person_a_id': sharedParentId,
+                                    'person_b_id': newPerson['id'],
+                                    'relation_type': 'parent_child',
+                                  });
+                                } else {
+                                  await supabase.from('relationships').insert({
+                                    'tree_id': _activeTree!.id,
+                                    'person_a_id': relationType == 'parent'
+                                        ? newPerson['id']
+                                        : relative.id,
+                                    'person_b_id': relationType == 'parent'
+                                        ? relative.id
+                                        : newPerson['id'],
+                                    'relation_type': relationType == 'spouse'
+                                        ? 'spouse'
+                                        : 'parent_child',
+                                  });
+                                }
+                              }
+                            }
+
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            await _loadTreeData(_activeTree!.id);
+                          } catch (e) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                    content: Text('Error saving member: $e')),
+                              );
+                            }
+                          } finally {
+                            if (ctx.mounted) {
+                              setModalState(() => saving = false);
+                            }
+                          }
+                        },
+                  child: saving
+                      ? const CupertinoActivityIndicator(color: Colors.white)
+                      : Text(existingPerson != null
+                          ? 'Update Member'
+                          : 'Save to Parivaar'),
                 ),
               ],
             ),
@@ -651,7 +795,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     );
   }
 
-  void _showPersonActions(Person person) {
+  void _showPersonMoreMenu(Person person) {
     showCupertinoModalPopup(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
@@ -660,9 +804,8 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
           [
             if (person.maidenName != null && person.maidenName!.isNotEmpty)
               'née ${person.maidenName}',
-            if (person.lifespan.isNotEmpty) person.lifespan,
             if (person.birthPlace != null && person.birthPlace!.isNotEmpty)
-              person.birthPlace!,
+              '📍 ${person.birthPlace!}',
             if (person.bio != null && person.bio!.isNotEmpty) person.bio!,
           ].join('\n'),
         ),
@@ -673,27 +816,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
               _showPersonFormSheet(existingPerson: person);
             },
             child: const Text('Edit Profile & Photo'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _showPersonFormSheet(relative: person, relationType: 'parent');
-            },
-            child: const Text('Add Parent'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _showPersonFormSheet(relative: person, relationType: 'spouse');
-            },
-            child: const Text('Add Spouse / Partner'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _showPersonFormSheet(relative: person, relationType: 'child');
-            },
-            child: const Text('Add Child'),
           ),
           CupertinoActionSheetAction(
             isDestructiveAction: true,
@@ -717,24 +839,31 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFFF6F4EE),
       appBar: AppBar(
+        backgroundColor: const Color(0xFF0F3D3E),
+        foregroundColor: Colors.white,
         leading: IconButton(
           icon: const Icon(CupertinoIcons.folder_badge_plus),
           tooltip: 'Find / Create / Join Tree',
           onPressed: _showCreateOrJoinTreeDialog,
         ),
         title: _trees.isEmpty
-            ? const Text('KulVriksh')
+            ? const Text('KulVriksh • कुलवृक्ष')
             : DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
+                  dropdownColor: const Color(0xFF0F3D3E),
+                  iconEnabledColor: Colors.white,
                   value: _activeTree?.id,
                   items: _trees
                       .map((t) => DropdownMenuItem(
                             value: t.id,
                             child: Text(
                               t.name,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
                             ),
                           ))
                       .toList(),
@@ -742,12 +871,30 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                     if (id == null) return;
                     setState(() {
                       _activeTree = _trees.firstWhere((t) => t.id == id);
+                      _selectedPerson = null;
                     });
                     _loadTreeData(id);
                   },
                 ),
               ),
         actions: [
+          if (_activeTree != null)
+            IconButton(
+              icon: Icon(
+                _showRelations
+                    ? CupertinoIcons.tag_fill
+                    : CupertinoIcons.tag,
+                color: _showRelations ? const Color(0xFFFBBF24) : Colors.white70,
+              ),
+              tooltip: _showRelations
+                  ? 'Hide Relation Labels (Rishte)'
+                  : 'Show Relation Labels (Rishte)',
+              onPressed: () {
+                setState(() {
+                  _showRelations = !_showRelations;
+                });
+              },
+            ),
           if (_activeTree != null)
             IconButton(
               icon: const Icon(CupertinoIcons.printer),
@@ -787,16 +934,16 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
         children: [
           if (_pendingRequests.isNotEmpty)
             Container(
-              color: const Color(0xFF007AFF).withValues(alpha: 0.12),
+              color: const Color(0xFFD97706).withValues(alpha: 0.14),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: Row(
                 children: [
                   const Icon(CupertinoIcons.person_2_fill,
-                      color: Color(0xFF007AFF)),
+                      color: Color(0xFFB45309)),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '${_pendingRequests.first['requester_name']} (${_pendingRequests.first['requester_email']}) requested to join this tree.',
+                      '${_pendingRequests.first['requester_name']} requested to join this family tree.',
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
@@ -825,12 +972,12 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               const Icon(CupertinoIcons.tree,
-                                  size: 56, color: Colors.grey),
+                                  size: 64, color: Color(0xFF0F766E)),
                               const SizedBox(height: 12),
                               const Text(
-                                'Welcome to KulVriksh',
+                                'Welcome to KulVriksh • कुलवृक्ष',
                                 style: TextStyle(
-                                    fontSize: 20, fontWeight: FontWeight.w600),
+                                    fontSize: 22, fontWeight: FontWeight.w700),
                               ),
                               const SizedBox(height: 8),
                               const Text(
@@ -848,32 +995,186 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                       )
                     : _buildInteractiveTreeCanvas(),
           ),
+          if (_activeTree != null && _selectedPerson != null)
+            _buildSmartSuggestionBar(_selectedPerson!),
         ],
       ),
-      floatingActionButton: _activeTree == null
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: () => _showPersonFormSheet(),
-              icon: const Icon(CupertinoIcons.add),
-              label: const Text('Add Person'),
+    );
+  }
+
+  Widget _buildSmartSuggestionBar(Person selected) {
+    final smartSuggestions = IndianRelationService.getSmartSuggestions(
+      anchor: selected,
+      allPeople: _people,
+      relationships: _relationships,
+    );
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(CupertinoIcons.sparkles,
+                    size: 16, color: Color(0xFFD97706)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _showRelations
+                        ? 'Viewing Rishte from ${selected.fullName} • Tap a relation to grow branch:'
+                        : 'Selected: ${selected.fullName} • Tap a relation to grow branch:',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12.5,
+                      color: Color(0xFF0F3D3E),
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _showRelations = !_showRelations;
+                    });
+                  },
+                  icon: Icon(
+                    _showRelations
+                        ? CupertinoIcons.eye_slash
+                        : CupertinoIcons.eye,
+                    size: 15,
+                    color: const Color(0xFF0F766E),
+                  ),
+                  label: Text(
+                    _showRelations ? 'Hide Rishte' : 'Show Rishte',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF0F766E),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(CupertinoIcons.ellipsis_circle,
+                      size: 20, color: Color(0xFF0F766E)),
+                  tooltip: 'Edit or Delete',
+                  onPressed: () => _showPersonMoreMenu(selected),
+                ),
+              ],
             ),
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ...smartSuggestions.map((s) {
+                    final isFemale = s.gender == 'female';
+                    final color = isFemale
+                        ? const Color(0xFFB45309)
+                        : const Color(0xFF0F766E);
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InkWell(
+                        onTap: () => _showPersonFormSheet(
+                          relative: s.anchorRelative,
+                          relationType: s.relationType,
+                          presetGender: s.gender,
+                          customTitle:
+                              'Add ${s.label.replaceFirst('+ ', '')} of ${selected.firstName}',
+                        ),
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 13, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                                color: color.withValues(alpha: 0.35)),
+                          ),
+                          child: Text(
+                            s.label,
+                            style: TextStyle(
+                              color: color,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                  InkWell(
+                    onTap: () =>
+                        _showPersonFormSheet(existingPerson: selected),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.grey.shade300),
+                      ),
+                      child: Text(
+                        'Edit ${selected.firstName}',
+                        style: TextStyle(
+                          color: Colors.grey.shade800,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
   Widget _buildInteractiveTreeCanvas() {
     if (_people.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-                'Your tree is empty. Start by adding yourself or an ancestor.'),
-            const SizedBox(height: 12),
-            CupertinoButton.filled(
-              onPressed: () => _showPersonFormSheet(),
-              child: const Text('Add First Person'),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(CupertinoIcons.sparkles,
+                  size: 48, color: Color(0xFFD97706)),
+              const SizedBox(height: 12),
+              const Text(
+                'Plant the First Root of Your KulVriksh',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Start with yourself, then tap suggested Rishte (+ Papa, + Maa, + Bua, + Beta, + Beti, + Uncle) to auto-build your tree.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              CupertinoButton.filled(
+                onPressed: () => _showPersonFormSheet(),
+                child: const Text('+ Add First Person'),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -884,10 +1185,10 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     }
     final sortedLevels = generations.keys.toList()..sort();
 
-    const double cardWidth = 152;
-    const double cardHeight = 136;
-    const double horizontalGap = 28;
-    const double verticalGap = 72;
+    const double cardWidth = 166;
+    const double cardHeight = 148;
+    const double horizontalGap = 32;
+    const double verticalGap = 80;
 
     int maxCols = 1;
     for (final level in sortedLevels) {
@@ -896,12 +1197,13 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
       }
     }
 
-    final double canvasWidth = (maxCols * (cardWidth + horizontalGap)) + 200;
+    final double canvasWidth = (maxCols * (cardWidth + horizontalGap)) + 240;
     final double canvasHeight =
-        (sortedLevels.length * (cardHeight + verticalGap)) + 200;
+        (sortedLevels.length * (cardHeight + verticalGap)) + 220;
 
     final Map<String, Offset> nodeCenters = {};
     final List<Widget> positionedCards = [];
+    final Person anchor = _selectedPerson ?? _people.first;
 
     for (int rowIdx = 0; rowIdx < sortedLevels.length; rowIdx++) {
       final level = sortedLevels[rowIdx];
@@ -911,14 +1213,53 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
       final double startX = (canvasWidth - rowWidth) / 2;
       final double topY = 80 + rowIdx * (cardHeight + verticalGap);
 
+      positionedCards.add(
+        Positioned(
+          left: 20,
+          top: topY + (cardHeight / 2) - 14,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F3D3E).withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              'Peedhi ${rowIdx + 1}',
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF0F3D3E),
+              ),
+            ),
+          ),
+        ),
+      );
+
       for (int colIdx = 0; colIdx < rowPeople.length; colIdx++) {
         final person = rowPeople[colIdx];
         final double leftX = startX + colIdx * (cardWidth + horizontalGap);
+        final bool isSelected = person.id == anchor.id;
+        final bool isMale = person.gender.toLowerCase() == 'male';
+
+        final String rishtaLabel = _showRelations
+            ? IndianRelationService.getRelationLabel(
+                anchor: anchor,
+                target: person,
+                allPeople: _people,
+                relationships: _relationships,
+              )
+            : '';
 
         nodeCenters[person.id] = Offset(
           leftX + cardWidth / 2,
           topY + cardHeight / 2,
         );
+
+        final Color accentColor = isSelected
+            ? const Color(0xFF0F766E)
+            : isMale
+                ? const Color(0xFF1E40AF)
+                : const Color(0xFFB45309);
 
         positionedCards.add(
           Positioned(
@@ -927,61 +1268,104 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
             width: cardWidth,
             height: cardHeight,
             child: GestureDetector(
-              onTap: () => _showPersonActions(person),
-              child: Container(
-                padding: const EdgeInsets.all(12),
+              onTap: () {
+                setState(() {
+                  _selectedPerson = person;
+                });
+              },
+              onLongPress: () => _showPersonMoreMenu(person),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).cardTheme.color,
-                  borderRadius: BorderRadius.circular(18),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isSelected
+                        ? [const Color(0xFFECFDF5), Colors.white]
+                        : [Colors.white, const Color(0xFFFAF8F5)],
+                  ),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: isSelected
+                        ? const Color(0xFF0F766E)
+                        : accentColor.withValues(alpha: 0.25),
+                    width: isSelected ? 2.5 : 1.2,
+                  ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.06),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
+                      color: isSelected
+                          ? const Color(0xFF0F766E).withValues(alpha: 0.22)
+                          : Colors.black.withValues(alpha: 0.06),
+                      blurRadius: isSelected ? 18 : 10,
+                      offset: const Offset(0, 5),
                     ),
                   ],
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
+                    if (_showRelations && rishtaLabel.isNotEmpty) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? const Color(0xFF0F766E)
+                              : accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          rishtaLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: isSelected ? Colors.white : accentColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     CircleAvatar(
-                      radius: 26,
-                      backgroundColor:
-                          const Color(0xFF007AFF).withValues(alpha: 0.12),
+                      radius: _showRelations ? 26 : 31,
+                      backgroundColor: accentColor.withValues(alpha: 0.14),
                       backgroundImage: person.photoUrl != null
                           ? NetworkImage(person.photoUrl!)
                           : null,
                       child: person.photoUrl == null
                           ? Text(
                               person.firstName[0].toUpperCase(),
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF007AFF),
+                                fontWeight: FontWeight.w800,
+                                color: accentColor,
                               ),
                             )
                           : null,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 7),
                     Text(
                       person.fullName,
                       textAlign: TextAlign.center,
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                         fontSize: 13.5,
+                        color: Color(0xFF1F2937),
                       ),
                     ),
-                    if (person.lifespan.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          person.lifespan,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: Theme.of(context).hintColor,
-                          ),
+                    if (person.birthPlace != null &&
+                        person.birthPlace!.isNotEmpty)
+                      Text(
+                        person.birthPlace!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: Colors.grey.shade600,
                         ),
                       ),
                   ],
@@ -995,7 +1379,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
 
     return InteractiveViewer(
       constrained: false,
-      boundaryMargin: const EdgeInsets.all(300),
+      boundaryMargin: const EdgeInsets.all(350),
       minScale: 0.35,
       maxScale: 2.5,
       child: SizedBox(
@@ -1008,8 +1392,8 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
               painter: TreeConnectorPainter(
                 nodeCenters: nodeCenters,
                 relationships: _relationships,
-                lineColor: Theme.of(context).dividerColor,
-                spouseColor: const Color(0xFF007AFF),
+                lineColor: const Color(0xFF0F766E).withValues(alpha: 0.35),
+                spouseColor: const Color(0xFFD97706),
               ),
             ),
             ...positionedCards,
