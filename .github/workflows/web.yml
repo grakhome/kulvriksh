@@ -25,13 +25,14 @@ jobs:
         run: flutter create --platforms=web .
       - run: flutter pub get
       - name: Build Flutter Web App
-        run: flutter build web --release --base-href "/kulvriksh/"
+        run: flutter build web --release --base-href "/kulvriksh/" --no-web-resources-cdn
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload Web Artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: build/web
+          retention-days: 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
