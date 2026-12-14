@@ -1,14 +1,28 @@
 import '../models/tree_models.dart';
 
+class SmartRelationSuggestion {
+  final String label;
+  final String relationType; // 'parent', 'spouse', 'child', 'sibling'
+  final String gender; // 'male' or 'female'
+  final Person anchorRelative;
+
+  SmartRelationSuggestion({
+    required this.label,
+    required this.relationType,
+    required this.gender,
+    required this.anchorRelative,
+  });
+}
+
 class IndianRelationService {
-  /// Returns the Indian relationship label of [target] from the perspective of [anchor].
+  /// Returns natural Indian/English relation label of [target] from [anchor]'s perspective.
   static String getRelationLabel({
     required Person anchor,
     required Person target,
     required List<Person> allPeople,
     required List<TreeRelationship> relationships,
   }) {
-    if (anchor.id == target.id) return 'Self (स्वयं)';
+    if (anchor.id == target.id) return 'Self (You)';
 
     final Map<String, Person> byId = {for (final p in allPeople) p.id: p};
     final Map<String, List<String>> parentsOf = {};
@@ -20,13 +34,11 @@ class IndianRelationService {
         spousesOf.putIfAbsent(r.personAId, () => []).add(r.personBId);
         spousesOf.putIfAbsent(r.personBId, () => []).add(r.personAId);
       } else {
-        // personA is parent, personB is child
         childrenOf.putIfAbsent(r.personAId, () => []).add(r.personBId);
         parentsOf.putIfAbsent(r.personBId, () => []).add(r.personAId);
       }
     }
 
-    // BFS storing path of step codes: 'P' (parent), 'C' (child), 'S' (spouse)
     final queue = <MapEntry<String, List<String>>>[
       MapEntry(anchor.id, const []),
     ];
@@ -38,10 +50,10 @@ class IndianRelationService {
       final path = current.value;
 
       if (currId == target.id) {
-        return _resolvePathToHindi(path, anchor, target, byId, parentsOf);
+        return _resolvePath(path, target, byId);
       }
 
-      if (path.length >= 4) continue; // Keep labels accurate within 4 degrees
+      if (path.length >= 4) continue;
 
       for (final pId in parentsOf[currId] ?? const <String>[]) {
         if (visited.add(pId)) {
@@ -60,15 +72,13 @@ class IndianRelationService {
       }
     }
 
-    return 'Parivaar (Relative)';
+    return 'Parivaar';
   }
 
-  static String _resolvePathToHindi(
+  static String _resolvePath(
     List<String> rawPath,
-    Person anchor,
     Person target,
     Map<String, Person> byId,
-    Map<String, List<String>> parentsOf,
   ) {
     final steps = rawPath.map((s) => s.split(':')[0]).join('');
     final ids = rawPath.map((s) => s.split(':')[1]).toList();
@@ -78,13 +88,12 @@ class IndianRelationService {
 
     switch (steps) {
       case 'P':
-        return isMale ? 'Pita / Papa' : 'Mata / Maa';
+        return isMale ? 'Papa (Father)' : 'Maa (Mother)';
       case 'C':
-        return isMale ? 'Beta (Son)' : 'Beti (Daughter)';
+        return isMale ? 'Beta' : 'Beti';
       case 'S':
         return isMale ? 'Pati (Husband)' : 'Patni (Wife)';
 
-      // Grandparents (Paternal vs Maternal)
       case 'PP':
         final parent = stepPerson(0);
         final isPaternal = (parent?.gender.toLowerCase() ?? 'male') == 'male';
@@ -94,23 +103,18 @@ class IndianRelationService {
           return isMale ? 'Nana' : 'Nani';
         }
 
-      // Great-Grandparents
       case 'PPP':
-        return isMale ? 'Pardada / Parnana' : 'Pardadi / Parnani';
+        return isMale ? 'Pardada' : 'Pardadi';
 
-      // Siblings
       case 'PC':
-        return isMale ? 'Bhai (Brother)' : 'Behen (Sister)';
+        return isMale ? 'Bhai' : 'Behen';
 
-      // Sibling's spouse
       case 'PCS':
-        return isMale ? 'Jija / Bahnoi' : 'Bhabhi';
+        return isMale ? 'Jija' : 'Bhabhi';
 
-      // Spouse's parents (In-laws)
       case 'SP':
         return isMale ? 'Sasur' : 'Saas';
 
-      // Spouse's siblings
       case 'SPC':
         final spouse = stepPerson(0);
         final spouseIsMale = (spouse?.gender.toLowerCase() ?? 'male') == 'male';
@@ -120,47 +124,41 @@ class IndianRelationService {
           return isMale ? 'Sala' : 'Sali';
         }
 
-      // Child's spouse
       case 'CS':
         return isMale ? 'Damad' : 'Bahu';
 
-      // Grandchildren
       case 'CC':
         final child = stepPerson(0);
         final throughSon = (child?.gender.toLowerCase() ?? 'male') == 'male';
         if (throughSon) {
           return isMale ? 'Pota' : 'Poti';
         } else {
-          return isMale ? 'Nati / Dohta' : 'Natin / Dohti';
+          return isMale ? 'Nati' : 'Natin';
         }
 
-      // Aunts & Uncles (Paternal: Chacha/Tau/Bua | Maternal: Mama/Mausi)
       case 'PPC':
         final parent = stepPerson(0);
         final isPaternal = (parent?.gender.toLowerCase() ?? 'male') == 'male';
         if (isPaternal) {
-          return isMale ? 'Chacha / Tau' : 'Bua';
+          return isMale ? 'Uncle (Chacha)' : 'Bua';
         } else {
-          return isMale ? 'Mama' : 'Mausi';
+          return isMale ? 'Uncle (Mama)' : 'Mausi';
         }
 
-      // Aunt/Uncle's spouse (Chachi/Tai/Fufa | Mami/Mausa)
       case 'PPCS':
         final parent = stepPerson(0);
-        final uncleOrAunt = stepPerson(1);
+        final ua = stepPerson(1);
         final isPaternal = (parent?.gender.toLowerCase() ?? 'male') == 'male';
-        final uaIsMale = (uncleOrAunt?.gender.toLowerCase() ?? 'male') == 'male';
+        final uaIsMale = (ua?.gender.toLowerCase() ?? 'male') == 'male';
         if (isPaternal) {
-          return uaIsMale ? 'Chachi / Tai' : 'Fufa';
+          return uaIsMale ? 'Aunt (Chachi)' : 'Fufa';
         } else {
-          return uaIsMale ? 'Mami' : 'Mausa';
+          return uaIsMale ? 'Aunt (Mami)' : 'Mausa';
         }
 
-      // Cousins
       case 'PPCC':
         return isMale ? 'Cousin Bhai' : 'Cousin Behen';
 
-      // Nephews & Nieces
       case 'PCC':
         final sibling = stepPerson(0);
         final sibIsMale = (sibling?.gender.toLowerCase() ?? 'male') == 'male';
@@ -171,7 +169,126 @@ class IndianRelationService {
         }
 
       default:
-        return isMale ? 'Parivaar Member' : 'Parivaar Member';
+        return 'Parivaar';
     }
+  }
+
+  /// Auto-generates smart missing family node prompts based on the clicked person's existing links.
+  static List<SmartRelationSuggestion> getSmartSuggestions({
+    required Person anchor,
+    required List<Person> allPeople,
+    required List<TreeRelationship> relationships,
+  }) {
+    final suggestions = <SmartRelationSuggestion>[];
+    final Map<String, Person> byId = {for (final p in allPeople) p.id: p};
+
+    final parentIds = relationships
+        .where((r) => r.relationType != 'spouse' && r.personBId == anchor.id)
+        .map((r) => r.personAId)
+        .toList();
+    final parents = parentIds.map((id) => byId[id]).whereType<Person>().toList();
+
+    final spouseIds = relationships
+        .where((r) =>
+            r.relationType == 'spouse' &&
+            (r.personAId == anchor.id || r.personBId == anchor.id))
+        .map((r) => r.personAId == anchor.id ? r.personBId : r.personAId)
+        .toList();
+
+    final hasFather = parents.any((p) => p.gender.toLowerCase() == 'male');
+    final hasMother = parents.any((p) => p.gender.toLowerCase() == 'female');
+
+    if (!hasFather) {
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Papa',
+        relationType: 'parent',
+        gender: 'male',
+        anchorRelative: anchor,
+      ));
+    }
+    if (!hasMother) {
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Maa',
+        relationType: 'parent',
+        gender: 'female',
+        anchorRelative: anchor,
+      ));
+    }
+
+    if (spouseIds.isEmpty) {
+      final isMale = anchor.gender.toLowerCase() == 'male';
+      suggestions.add(SmartRelationSuggestion(
+        label: isMale ? '+ Patni (Wife)' : '+ Pati (Husband)',
+        relationType: 'spouse',
+        gender: isMale ? 'female' : 'male',
+        anchorRelative: anchor,
+      ));
+    }
+
+    suggestions.add(SmartRelationSuggestion(
+      label: '+ Beta',
+      relationType: 'child',
+      gender: 'male',
+      anchorRelative: anchor,
+    ));
+    suggestions.add(SmartRelationSuggestion(
+      label: '+ Beti',
+      relationType: 'child',
+      gender: 'female',
+      anchorRelative: anchor,
+    ));
+
+    final father = parents.cast<Person?>().firstWhere(
+          (p) => p?.gender.toLowerCase() == 'male',
+          orElse: () => null,
+        );
+    final mother = parents.cast<Person?>().firstWhere(
+          (p) => p?.gender.toLowerCase() == 'female',
+          orElse: () => null,
+        );
+
+    if (father != null) {
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Bua',
+        relationType: 'sibling',
+        gender: 'female',
+        anchorRelative: father,
+      ));
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Uncle (Chacha)',
+        relationType: 'sibling',
+        gender: 'male',
+        anchorRelative: father,
+      ));
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Dada',
+        relationType: 'parent',
+        gender: 'male',
+        anchorRelative: father,
+      ));
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Dadi',
+        relationType: 'parent',
+        gender: 'female',
+        anchorRelative: father,
+      ));
+    }
+
+    if (mother != null) {
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Uncle (Mama)',
+        relationType: 'sibling',
+        gender: 'male',
+        anchorRelative: mother,
+      ));
+      suggestions.add(SmartRelationSuggestion(
+        label: '+ Mausi',
+        relationType: 'sibling',
+        gender: 'female',
+        anchorRelative: mother,
+      ));
+    }
+
+    return suggestions;
   }
 }
