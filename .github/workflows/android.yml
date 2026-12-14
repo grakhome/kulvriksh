@@ -13,27 +13,13 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-      - name: Ensure project structure exists
-        run: |
-          if [ ! -f "pubspec.yaml" ]; then
-            flutter create --org com.balinder.kulvriksh --project-name kulvriksh .
-          fi
       - run: flutter pub get
-      - name: Build Release APK
-        run: |
-          set -o pipefail
-          flutter build apk --release --no-shrink 2>&1 | tee build.log
-      - name: Print exact Gradle failure if build failed
-        if: failure()
-        run: |
-          echo "=== EXACT FAILURE REASON ==="
-          grep -A 25 -E "FAILURE:|What went wrong:|Error:|Exception:" build.log | tail -n 60 || tail -n 60 build.log
+      - run: flutter build apk --release --no-shrink
       - uses: actions/upload-artifact@v4
-        if: success()
         with:
           name: KulVriksh-Android-APK
           path: build/app/outputs/flutter-apk/app-release.apk
