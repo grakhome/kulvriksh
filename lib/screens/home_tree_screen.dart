@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -107,7 +108,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     }
   }
 
-  /// Inserts a relationship only if that exact link does not already exist
   Future<void> _insertRelationshipIfMissing({
     required String treeId,
     required String personAId,
@@ -145,7 +145,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     ));
   }
 
-  /// Links a person (new or existing) into the nuclear family of [relative]
   Future<void> _connectMemberToRelative({
     required String treeId,
     required String targetPersonId,
@@ -282,7 +281,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     }
   }
 
-  /// Auto-repairs and links all existing spouses, co-parents, and siblings in the current tree
   Future<void> _repairAllNuclearFamilyLinks() async {
     if (_activeTree == null) return;
     final treeId = _activeTree!.id;
@@ -723,7 +721,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
             ? (relative.gender == 'male' ? 'female' : 'male')
             : 'male');
     String? photoUrl = existingPerson?.photoUrl;
-    String? selectedExistingPersonId; // Null = Create New Person
+    String? selectedExistingPersonId;
     bool uploadingPhoto = false;
     bool saving = false;
 
@@ -733,7 +731,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
       if (relationType == 'child') gen += 1;
     }
 
-    // Candidates on the tree who can be linked directly via dropdown
     final List<Person> linkableCandidates =
         (existingPerson == null && relative != null && relationType != null)
             ? _people.where((p) => p.id != relative.id).toList()
@@ -788,8 +785,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                       fontSize: 19, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 14),
-
-                // Optional Dropdown to select an already-existing person on the tree
                 if (linkableCandidates.isNotEmpty) ...[
                   DropdownButtonFormField<String?>(
                     value: selectedExistingPersonId,
@@ -821,7 +816,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                   ),
                   const SizedBox(height: 14),
                 ],
-
                 if (selectedExistingPersonId == null) ...[
                   CupertinoSlidingSegmentedControl<String>(
                     groupValue: gender,
@@ -980,7 +974,6 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                             } else if (selectedExistingPersonId != null &&
                                 relative != null &&
                                 relationType != null) {
-                              // Link the chosen existing person from dropdown & sync nuclear links
                               await _connectMemberToRelative(
                                 treeId: treeId,
                                 targetPersonId: selectedExistingPersonId!,
@@ -1406,6 +1399,103 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     );
   }
 
+  /// Organizes each generation so Husband & Wife sit side-by-side as a nuclear unit,
+  /// grouped with their shared parents/siblings to prevent tangled lines.
+  List<List<Person>> _buildFamilyUnitRows({
+    required List<int> sortedLevels,
+    required Map<int, List<Person>> generations,
+  }) {
+    final Map<String, Person> byId = {for (final p in _people) p.id: p};
+    final Map<String, String> spouseOf = {};
+    final Map<String, List<String>> parentsOf = {};
+
+    for (final r in _relationships) {
+      if (r.relationType == 'spouse') {
+        spouseOf[r.personAId] = r.personBId;
+        spouseOf[r.personBId] = r.personAId;
+      } else {
+        parentsOf.putIfAbsent(r.personBId, () => []).add(r.personAId);
+      }
+    }
+
+    // Track horizontal order index of previous row so children sit directly beneath their parents
+    final Map<String, double> parentOrderScore = {};
+    final List<List<Person>> orderedRows = [];
+
+    for (int rowIdx = 0; rowIdx < sortedLevels.length; rowIdx++) {
+      final level = sortedLevels[rowIdx];
+      final rowPeople = List<Person>.from(generations[level]!);
+
+      // Sort people in this generation by their parents' X-position from the row above
+      rowPeople.sort((a, b) {
+        double scoreA = _familyAnchorScore(a, spouseOf, parentsOf, parentOrderScore);
+        double scoreB = _familyAnchorScore(b, spouseOf, parentsOf, parentOrderScore);
+        return scoreA.compareTo(scoreB);
+      });
+
+      final Set<String> placed = {};
+      final List<Person> orderedRow = [];
+
+      for (final person in rowPeople) {
+        if (placed.contains(person.id)) continue;
+
+        final partnerId = spouseOf[person.id];
+        final partner = partnerId != null ? byId[partnerId] : null;
+
+        if (partner != null &&
+            !placed.contains(partner.id) &&
+            partner.generationLevel == level) {
+          // Place Husband on left, Wife on right
+          final isPersonFemale = person.gender.toLowerCase() == 'female';
+          final leftPartner = isPersonFemale ? partner : person;
+          final rightPartner = isPersonFemale ? person : partner;
+
+          orderedRow.add(leftPartner);
+          orderedRow.add(rightPartner);
+          placed.add(leftPartner.id);
+          placed.add(rightPartner.id);
+        } else {
+          orderedRow.add(person);
+          placed.add(person.id);
+        }
+      }
+
+      for (int i = 0; i < orderedRow.length; i++) {
+        parentOrderScore[orderedRow[i].id] = i.toDouble();
+      }
+      orderedRows.add(orderedRow);
+    }
+
+    return orderedRows;
+  }
+
+  double _familyAnchorScore(
+    Person p,
+    Map<String, String> spouseOf,
+    Map<String, List<String>> parentsOf,
+    Map<String, double> parentOrderScore,
+  ) {
+    // Check own parents first; if none (e.g. a Patni married into the family), use spouse's parents
+    List<String> pIds = parentsOf[p.id] ?? [];
+    if (pIds.isEmpty) {
+      final partnerId = spouseOf[p.id];
+      if (partnerId != null) {
+        pIds = parentsOf[partnerId] ?? [];
+      }
+    }
+    if (pIds.isEmpty) return 9999.0;
+
+    double sum = 0;
+    int count = 0;
+    for (final pid in pIds) {
+      if (parentOrderScore.containsKey(pid)) {
+        sum += parentOrderScore[pid]!;
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : 9999.0;
+  }
+
   Widget _buildInteractiveTreeCanvas() {
     if (_people.isEmpty) {
       return Center(
@@ -1442,33 +1532,53 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
       generations.putIfAbsent(p.generationLevel, () => []).add(p);
     }
     final sortedLevels = generations.keys.toList()..sort();
+    final orderedRows = _buildFamilyUnitRows(
+      sortedLevels: sortedLevels,
+      generations: generations,
+    );
 
-    const double cardWidth = 166;
-    const double cardHeight = 148;
-    const double horizontalGap = 32;
-    const double verticalGap = 80;
-
-    int maxCols = 1;
-    for (final level in sortedLevels) {
-      if (generations[level]!.length > maxCols) {
-        maxCols = generations[level]!.length;
+    final Map<String, String> spouseOf = {};
+    for (final r in _relationships) {
+      if (r.relationType == 'spouse') {
+        spouseOf[r.personAId] = r.personBId;
+        spouseOf[r.personBId] = r.personAId;
       }
     }
 
-    final double canvasWidth = (maxCols * (cardWidth + horizontalGap)) + 240;
+    const double cardWidth = 164;
+    const double cardHeight = 148;
+    const double coupleGap = 14; // Tight gap between Husband & Wife
+    const double familyUnitGap = 46; // Wider gap between separate couples/siblings
+    const double verticalGap = 84;
+
+    // Precompute exact row widths so couples stay tight and distinct from siblings
+    double maxRowWidth = 0;
+    final List<double> rowWidths = [];
+    for (final rowPeople in orderedRows) {
+      double w = 0;
+      for (int i = 0; i < rowPeople.length; i++) {
+        w += cardWidth;
+        if (i < rowPeople.length - 1) {
+          final isCouple = spouseOf[rowPeople[i].id] == rowPeople[i + 1].id;
+          w += isCouple ? coupleGap : familyUnitGap;
+        }
+      }
+      rowWidths.add(w);
+      maxRowWidth = math.max(maxRowWidth, w);
+    }
+
+    final double canvasWidth = maxRowWidth + 240;
     final double canvasHeight =
-        (sortedLevels.length * (cardHeight + verticalGap)) + 220;
+        (orderedRows.length * (cardHeight + verticalGap)) + 220;
 
     final Map<String, Offset> nodeCenters = {};
     final List<Widget> positionedCards = [];
     final Person anchor = _selectedPerson ?? _people.first;
 
-    for (int rowIdx = 0; rowIdx < sortedLevels.length; rowIdx++) {
-      final level = sortedLevels[rowIdx];
-      final rowPeople = generations[level]!;
-      final double rowWidth =
-          rowPeople.length * cardWidth + (rowPeople.length - 1) * horizontalGap;
-      final double startX = (canvasWidth - rowWidth) / 2;
+    for (int rowIdx = 0; rowIdx < orderedRows.length; rowIdx++) {
+      final rowPeople = orderedRows[rowIdx];
+      final double rowWidth = rowWidths[rowIdx];
+      double cursorX = (canvasWidth - rowWidth) / 2;
       final double topY = 80 + rowIdx * (cardHeight + verticalGap);
 
       positionedCards.add(
@@ -1495,7 +1605,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
 
       for (int colIdx = 0; colIdx < rowPeople.length; colIdx++) {
         final person = rowPeople[colIdx];
-        final double leftX = startX + colIdx * (cardWidth + horizontalGap);
+        final double leftX = cursorX;
         final bool isSelected = person.id == anchor.id;
         final bool isMale = person.gender.toLowerCase() == 'male';
 
@@ -1632,6 +1742,12 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
             ),
           ),
         );
+
+        cursorX += cardWidth;
+        if (colIdx < rowPeople.length - 1) {
+          final isCouple = spouseOf[person.id] == rowPeople[colIdx + 1].id;
+          cursorX += isCouple ? coupleGap : familyUnitGap;
+        }
       }
     }
 
