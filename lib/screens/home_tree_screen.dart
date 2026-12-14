@@ -30,48 +30,65 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
 
   Future<void> _loadTrees() async {
     setState(() => _loading = true);
-    final res = await supabase.from('family_trees').select();
-    final trees = (res as List).map((e) => FamilyTree.fromJson(e)).toList();
-    setState(() {
-      _trees = trees;
-      if (trees.isNotEmpty) {
-        _activeTree = _activeTree != null &&
-                trees.any((t) => t.id == _activeTree!.id)
-            ? trees.firstWhere((t) => t.id == _activeTree!.id)
-            : trees.first;
-      } else {
-        _activeTree = null;
+    try {
+      final res = await supabase.from('family_trees').select();
+      final trees = (res as List).map((e) => FamilyTree.fromJson(e)).toList();
+      setState(() {
+        _trees = trees;
+        if (trees.isNotEmpty) {
+          _activeTree = _activeTree != null &&
+                  trees.any((t) => t.id == _activeTree!.id)
+              ? trees.firstWhere((t) => t.id == _activeTree!.id)
+              : trees.first;
+        } else {
+          _activeTree = null;
+        }
+      });
+      if (_activeTree != null) {
+        await _loadTreeData(_activeTree!.id);
       }
-      _loading = false;
-    });
-    if (_activeTree != null) {
-      await _loadTreeData(_activeTree!.id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error loading trees: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _loadTreeData(String treeId) async {
-    final pRes = await supabase
-        .from('people')
-        .select()
-        .eq('tree_id', treeId)
-        .order('generation_level', ascending: true)
-        .order('created_at', ascending: true);
-    final rRes = await supabase
-        .from('relationships')
-        .select()
-        .eq('tree_id', treeId);
-    final reqRes = await supabase
-        .from('join_requests')
-        .select()
-        .eq('tree_id', treeId)
-        .eq('status', 'pending');
+    try {
+      final pRes = await supabase
+          .from('people')
+          .select()
+          .eq('tree_id', treeId)
+          .order('generation_level', ascending: true)
+          .order('created_at', ascending: true);
+      final rRes = await supabase
+          .from('relationships')
+          .select()
+          .eq('tree_id', treeId);
+      final reqRes = await supabase
+          .from('join_requests')
+          .select()
+          .eq('tree_id', treeId)
+          .eq('status', 'pending');
 
-    setState(() {
-      _people = (pRes as List).map((e) => Person.fromJson(e)).toList();
-      _relationships =
-          (rRes as List).map((e) => TreeRelationship.fromJson(e)).toList();
-      _pendingRequests = reqRes as List;
-    });
+      setState(() {
+        _people = (pRes as List).map((e) => Person.fromJson(e)).toList();
+        _relationships =
+            (rRes as List).map((e) => TreeRelationship.fromJson(e)).toList();
+        _pendingRequests = reqRes as List;
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error loading tree members: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _showAccountSheet() async {
@@ -130,8 +147,16 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
     );
 
     if (confirmed == true) {
-      await supabase.rpc('delete_own_account');
-      await supabase.auth.signOut();
+      try {
+        await supabase.rpc('delete_own_account');
+        await supabase.auth.signOut();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error deleting account: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -144,6 +169,7 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
 
     List<dynamic> matchingTrees = [];
     bool searching = false;
+    bool creating = false;
 
     await showModalBottomSheet(
       context: context,
@@ -195,17 +221,26 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                           : () async {
                               if (surnameSearchCtrl.text.trim().isEmpty) return;
                               setModalState(() => searching = true);
-                              final res = await supabase.rpc(
-                                'search_trees_by_surname',
-                                params: {
-                                  'search_surname':
-                                      surnameSearchCtrl.text.trim()
-                                },
-                              );
-                              setModalState(() {
-                                matchingTrees = res as List;
-                                searching = false;
-                              });
+                              try {
+                                final res = await supabase.rpc(
+                                  'search_trees_by_surname',
+                                  params: {
+                                    'search_surname':
+                                        surnameSearchCtrl.text.trim()
+                                  },
+                                );
+                                setModalState(() {
+                                  matchingTrees = res as List;
+                                });
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Search error: $e')),
+                                  );
+                                }
+                              } finally {
+                                setModalState(() => searching = false);
+                              }
                             },
                       child: const Text('Search'),
                     ),
@@ -223,22 +258,32 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                               'Started by ${t['creator_name'] ?? 'Admin'} • ${t['member_count']} members'),
                           trailing: TextButton(
                             onPressed: () async {
-                              final user = supabase.auth.currentUser!;
-                              await supabase.from('join_requests').upsert({
-                                'tree_id': t['id'],
-                                'user_id': user.id,
-                                'requester_name':
-                                    user.email?.split('@').first ?? 'Relative',
-                                'requester_email': user.email,
-                              });
-                              if (ctx.mounted) Navigator.pop(ctx);
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                        'Join request sent! Once approved, you can add your family branch.'),
-                                  ),
-                                );
+                              try {
+                                final user = supabase.auth.currentUser!;
+                                await supabase.from('join_requests').upsert({
+                                  'tree_id': t['id'],
+                                  'user_id': user.id,
+                                  'requester_name':
+                                      user.email?.split('@').first ??
+                                          'Relative',
+                                  'requester_email': user.email,
+                                });
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                          'Join request sent! Once approved, you can add your family branch.'),
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content: Text('Request failed: $e')),
+                                  );
+                                }
                               }
                             },
                             child: const Text('Request Join'),
@@ -275,12 +320,20 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                           horizontal: 16, vertical: 12),
                       onPressed: () async {
                         if (codeCtrl.text.trim().isEmpty) return;
-                        await supabase.rpc(
-                          'join_tree_by_code',
-                          params: {'code': codeCtrl.text.trim()},
-                        );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _loadTrees();
+                        try {
+                          await supabase.rpc(
+                            'join_tree_by_code',
+                            params: {'code': codeCtrl.text.trim()},
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          await _loadTrees();
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Invalid code: $e')),
+                            );
+                          }
+                        }
                       },
                       child: const Text('Join',
                           style: TextStyle(color: Colors.black87)),
@@ -324,33 +377,58 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                 ),
                 const SizedBox(height: 12),
                 CupertinoButton.filled(
-                  onPressed: () async {
-                    if (treeNameCtrl.text.trim().isEmpty ||
-                        primarySurnameCtrl.text.trim().isEmpty) {
-                      return;
-                    }
-                    final userId = supabase.auth.currentUser!.id;
-                    final inserted = await supabase
-                        .from('family_trees')
-                        .insert({
-                          'name': treeNameCtrl.text.trim(),
-                          'primary_surname': primarySurnameCtrl.text.trim(),
-                          'creator_name': creatorNameCtrl.text.trim().isEmpty
-                              ? supabase.auth.currentUser!.email
-                              : creatorNameCtrl.text.trim(),
-                          'created_by': userId,
-                        })
-                        .select()
-                        .single();
-                    await supabase.from('tree_members').insert({
-                      'tree_id': inserted['id'],
-                      'user_id': userId,
-                      'role': 'admin',
-                    });
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    await _loadTrees();
-                  },
-                  child: const Text('Create Family Tree'),
+                  onPressed: creating
+                      ? null
+                      : () async {
+                          if (treeNameCtrl.text.trim().isEmpty ||
+                              primarySurnameCtrl.text.trim().isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'Please enter both Surname and Tree Title.')),
+                            );
+                            return;
+                          }
+                          setModalState(() => creating = true);
+                          try {
+                            final userId = supabase.auth.currentUser!.id;
+                            final inserted = await supabase
+                                .from('family_trees')
+                                .insert({
+                                  'name': treeNameCtrl.text.trim(),
+                                  'primary_surname':
+                                      primarySurnameCtrl.text.trim(),
+                                  'creator_name':
+                                      creatorNameCtrl.text.trim().isEmpty
+                                          ? supabase.auth.currentUser!.email
+                                          : creatorNameCtrl.text.trim(),
+                                  'created_by': userId,
+                                })
+                                .select()
+                                .single();
+                            await supabase.from('tree_members').insert({
+                              'tree_id': inserted['id'],
+                              'user_id': userId,
+                              'role': 'admin',
+                            });
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            await _loadTrees();
+                          } catch (e) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                    content: Text('Could not create tree: $e')),
+                              );
+                            }
+                          } finally {
+                            if (ctx.mounted) {
+                              setModalState(() => creating = false);
+                            }
+                          }
+                        },
+                  child: creating
+                      ? const CupertinoActivityIndicator(color: Colors.white)
+                      : const Text('Create Family Tree'),
                 ),
               ],
             ),
@@ -509,51 +587,58 @@ class _HomeTreeScreenState extends State<HomeTreeScreen> {
                 CupertinoButton.filled(
                   onPressed: () async {
                     if (firstCtrl.text.trim().isEmpty) return;
+                    try {
+                      if (existingPerson != null) {
+                        await supabase.from('people').update({
+                          'first_name': firstCtrl.text.trim(),
+                          'last_name': lastCtrl.text.trim(),
+                          'maiden_name': maidenCtrl.text.trim(),
+                          'birth_place': placeCtrl.text.trim(),
+                          'bio': bioCtrl.text.trim(),
+                          'photo_url': photoUrl,
+                        }).eq('id', existingPerson.id);
+                      } else {
+                        final newPerson = await supabase
+                            .from('people')
+                            .insert({
+                              'tree_id': _activeTree!.id,
+                              'first_name': firstCtrl.text.trim(),
+                              'last_name': lastCtrl.text.trim(),
+                              'maiden_name': maidenCtrl.text.trim(),
+                              'birth_place': placeCtrl.text.trim(),
+                              'bio': bioCtrl.text.trim(),
+                              'photo_url': photoUrl,
+                              'generation_level': gen,
+                              'created_by': supabase.auth.currentUser!.id,
+                            })
+                            .select()
+                            .single();
 
-                    if (existingPerson != null) {
-                      await supabase.from('people').update({
-                        'first_name': firstCtrl.text.trim(),
-                        'last_name': lastCtrl.text.trim(),
-                        'maiden_name': maidenCtrl.text.trim(),
-                        'birth_place': placeCtrl.text.trim(),
-                        'bio': bioCtrl.text.trim(),
-                        'photo_url': photoUrl,
-                      }).eq('id', existingPerson.id);
-                    } else {
-                      final newPerson = await supabase
-                          .from('people')
-                          .insert({
+                        if (relative != null && relationType != null) {
+                          await supabase.from('relationships').insert({
                             'tree_id': _activeTree!.id,
-                            'first_name': firstCtrl.text.trim(),
-                            'last_name': lastCtrl.text.trim(),
-                            'maiden_name': maidenCtrl.text.trim(),
-                            'birth_place': placeCtrl.text.trim(),
-                            'bio': bioCtrl.text.trim(),
-                            'photo_url': photoUrl,
-                            'generation_level': gen,
-                            'created_by': supabase.auth.currentUser!.id,
-                          })
-                          .select()
-                          .single();
+                            'person_a_id': relationType == 'parent'
+                                ? newPerson['id']
+                                : relative.id,
+                            'person_b_id': relationType == 'parent'
+                                ? relative.id
+                                : newPerson['id'],
+                            'relation_type': relationType == 'spouse'
+                                ? 'spouse'
+                                : 'parent_child',
+                          });
+                        }
+                      }
 
-                      if (relative != null && relationType != null) {
-                        await supabase.from('relationships').insert({
-                          'tree_id': _activeTree!.id,
-                          'person_a_id': relationType == 'parent'
-                              ? newPerson['id']
-                              : relative.id,
-                          'person_b_id': relationType == 'parent'
-                              ? relative.id
-                              : newPerson['id'],
-                          'relation_type': relationType == 'spouse'
-                              ? 'spouse'
-                              : 'parent_child',
-                        });
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      await _loadTreeData(_activeTree!.id);
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Error saving member: $e')),
+                        );
                       }
                     }
-
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    await _loadTreeData(_activeTree!.id);
                   },
                   child: Text(
                       existingPerson != null ? 'Update Member' : 'Save Member'),
