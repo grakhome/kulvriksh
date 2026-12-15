@@ -69,13 +69,11 @@ class TreePrintService {
 
         // Assign exact X and generation depth to every person
         final Map<String, Rect> unscaledRects = {};
-        final Map<String, int> unitRowIndex = {};
         final List<_FamilyUnit> allUnits = [];
         int maxDepth = 0;
 
         void layoutUnit(_FamilyUnit unit, double leftX, int depth) {
           maxDepth = math.max(maxDepth, depth);
-          unitRowIndex[unit.primary.id] = depth;
           allUnits.add(unit);
 
           final double ownWidth =
@@ -282,6 +280,10 @@ class TreePrintService {
   ) {
     if (people.isEmpty) return [];
 
+    // Preserve DB query insertion order via list index
+    final Map<String, int> orderIndex = {
+      for (int i = 0; i < people.length; i++) people[i].id: i
+    };
     final Map<String, Person> byId = {for (final p in people) p.id: p};
     final Map<String, String> spouseOf = {};
     final Map<String, Set<String>> childrenOf = {};
@@ -321,7 +323,8 @@ class TreePrintService {
           .whereType<Person>()
           .where((c) => !visited.contains(c.id))
           .toList()
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        ..sort((a, b) =>
+            (orderIndex[a.id] ?? 0).compareTo(orderIndex[b.id] ?? 0));
 
       final List<_FamilyUnit> childUnits = [];
       for (final child in sortedChildren) {
@@ -341,7 +344,9 @@ class TreePrintService {
     final sortedAll = List<Person>.from(people)
       ..sort((a, b) {
         final cmp = a.generationLevel.compareTo(b.generationLevel);
-        return cmp != 0 ? cmp : a.createdAt.compareTo(b.createdAt);
+        return cmp != 0
+            ? cmp
+            : (orderIndex[a.id] ?? 0).compareTo(orderIndex[b.id] ?? 0);
       });
 
     final List<_FamilyUnit> roots = [];
